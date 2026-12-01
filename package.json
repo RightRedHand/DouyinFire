@@ -1,0 +1,36 @@
+{
+  "name": "douyinfire",
+  "version": "1.0.0",
+  "private": true,
+  "description": "抖音自动续火花助手：扫码登录 + Web 管理界面 + 每日 0 点自动发送消息",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "daemon": "node src/daemon.js start",
+    "stop": "node src/daemon.js stop",
+    "restart": "node src/daemon.js restart",
+    "status": "node src/daemon.js status",
+    "logs": "node src/daemon.js logs",
+    "open": "node src/daemon.js open",
+    "install-service": "node scripts/install-service.js install",
+    "uninstall-service": "node scripts/install-service.js uninstall",
+    "service-status": "node scripts/install-service.js status",
+    "mock": "node test/mock-chat.js 8799",
+    "test:e2e": "node test/e2e.js",
+    "test:integration": "node test/integration.js",
+    "test:schedule": "node test/schedule.js",
+    "test:verify": "node test/verify-login.js",
+    "test": "node test/run-all.js"
+  },
+  "keywords": [
+    "douyin",
+    "streak",
+    "automation"
+  ],
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^4.22.3",
+    "playwright": "^1.64.1"
+  }
+}

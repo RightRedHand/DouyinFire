@@ -1,0 +1,18 @@
+# 依赖
+node_modules/
+
+# 运行时数据：配置、状态、日志、浏览器 profile（含登录 cookie，绝对不要提交）
+data/
+
+# 本地浏览器与缓存（体积大，按需重新安装）
+.pw-browsers/
+.npm-cache/
+
+# 调试 / 探测产物
+_probe/
+.tmp-test-verify/
+shots/
+
+# 杂项
+*.log
+.DS_Store

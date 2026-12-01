@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>抖音续火花助手</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="spark">🔥</span>
+    <div>
+      <h1>抖音续火花助手</h1>
+      <p class="sub" id="clock">—</p>
+    </div>
+  </div>
+  <div class="topright">
+    <div class="pill" id="pillLogin"><i class="dot"></i><span>未登录</span></div>
+    <div class="pill" id="pillNext"><i class="dot"></i><span>—</span></div>
+    <button class="btn ghost" id="btnDiagnose" title="检查页面结构">诊断</button>
+  </div>
+</header>
+
+<main>
+  <!-- 1. 登录 -->
+  <section class="card" id="cardLogin">
+    <div class="cardHead">
+      <h2><span class="idx">1</span>扫码登录</h2>
+      <span class="hint" id="loginHint">用抖音 App 扫描二维码</span>
+    </div>
+    <div class="loginBody">
+      <div class="qrBox">
+        <div class="qrFrame" id="qrFrame">
+          <div class="qrEmpty">
+            <div class="qrSkeleton"></div>
+            <p>点击右侧按钮获取二维码</p>
+          </div>
+        </div>
+        <div class="qrState" id="qrState"></div>
+      </div>
+      <div class="loginSide">
+        <div class="who" id="whoBox">
+          <div class="avatar" id="whoAvatar">?</div>
+          <div>
+            <div class="whoName" id="whoName">未登录</div>
+            <div class="whoSub" id="whoSub">请先扫码登录抖音账号</div>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="btnQr">获取二维码</button>
+          <button class="btn ghost" id="btnRefreshQr">刷新</button>
+          <button class="btn danger" id="btnLogout">退出登录</button>
+        </div>
+        <ol class="steps">
+          <li>打开抖音 App，点左上角 <b>≡</b></li>
+          <li>点「扫一扫」，对准左侧二维码</li>
+          <li>手机确认后此处会自动变绿</li>
+          <li>若抖音要求<b>身份验证</b>（刷脸/短信），会自动弹出一个浏览器窗口，请在里面完成</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 好友 -->
+  <section class="card" id="cardFriends">
+    <div class="cardHead">
+      <h2><span class="idx">2</span>选择好友</h2>
+      <div class="headTools">
+        <input class="input search" id="friendSearch" placeholder="筛选昵称…" />
+        <button class="btn ghost" id="btnLoadFriends">读取好友列表</button>
+        <button class="btn subtle" id="btnSelectAll">全选</button>
+        <button class="btn subtle" id="btnSelectNone">清空</button>
+      </div>
+    </div>
+    <div class="friendMeta" id="friendMeta">还没有读取好友列表</div>
+    <div class="friendGrid" id="friendGrid"></div>
+    <div class="cardFoot">
+      <span class="hint" id="selCount">已选 0 位</span>
+      <button class="btn primary" id="btnSaveFriends">保存选择</button>
+    </div>
+  </section>
+
+  <!-- 3. 消息 + 定时 -->
+  <section class="card">
+    <div class="cardHead">
+      <h2><span class="idx">3</span>消息与定时</h2>
+      <span class="hint">每天 <b id="sendTimeLabel">00:00</b> 自动发送</span>
+    </div>
+    <div class="formGrid">
+      <label class="field">
+        <span>发送时间（北京时间，每天）</span>
+        <input class="input" type="time" id="sendTime" value="00:00" />
+      </label>
+      <label class="field">
+        <span>失败重试次数</span>
+        <input class="input" type="number" id="retries" min="0" max="5" value="2" />
+      </label>
+      <label class="field">
+        <span>好友间隔下限（秒）</span>
+        <input class="input" type="number" id="delayMin" min="0" max="120" value="2" />
+      </label>
+      <label class="field">
+        <span>好友间隔上限（秒）</span>
+        <input class="input" type="number" id="delayMax" min="0" max="300" value="7" />
+      </label>
+    </div>
+
+    <label class="field full">
+      <span>消息内容（每行一条，按天轮换；支持 <code>{name}</code> <code>{date}</code>）</span>
+      <textarea class="input mono" id="messages" rows="4" placeholder="续火花"></textarea>
+    </label>
+
+    <div class="cardFoot">
+      <label class="switch">
+        <input type="checkbox" id="headless" />
+        <span>后台静默运行（不显示浏览器窗口）</span>
+      </label>
+      <div class="footActions">
+        <button class="btn ghost" id="btnSaveConfig">保存设置</button>
+        <button class="btn primary" id="btnRunNow">立即执行一次</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 日志 -->
+  <section class="card">
+    <div class="cardHead">
+      <h2><span class="idx">4</span>运行日志</h2>
+      <div class="headTools">
+        <span class="hint" id="lastResult">—</span>
+        <button class="btn subtle" id="btnClearLog">清屏（仅界面）</button>
+      </div>
+    </div>
+    <pre class="log" id="log"></pre>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal" id="modal">
+  <div class="modalBody">
+    <div class="modalHead">
+      <h3 id="modalTitle">诊断结果</h3>
+      <button class="btn ghost" id="modalClose">关闭</button>
+    </div>
+    <pre class="log modalLog" id="modalLog"></pre>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
