@@ -154,6 +154,129 @@ function saveState(state) {
   return trimmed;
 }
 
+// ================================================================ 多账号
+//
+// data/
+// ├── config.json              # 全局：host / port（旧版单账号的完整配置也在这里，迁移时复制一份）
+// ├── accounts.json            # [{ id, name, createdAt }]
+// └── accounts/<id>/
+//     ├── config.json          # 该账号的好友、消息、发送时间等
+//     ├── state.json
+//     ├── login.json
+//     ├── profile/             # 该账号独立的浏览器 profile（登录 cookie）
+//     └── shots/
+
+const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
+const ACCOUNTS_DIR = path.join(DATA_DIR, 'accounts');
+PATHS.accounts = ACCOUNTS_FILE;
+PATHS.accountsDir = ACCOUNTS_DIR;
+
+const ACCOUNT_ID_RE = /^[a-z0-9_-]{1,32}$/i;
+
+function accountPaths(id) {
+  if (!ACCOUNT_ID_RE.test(String(id))) throw new Error(`非法账号 ID：${id}`);
+  const dir = path.join(ACCOUNTS_DIR, id);
+  return {
+    dir,
+    profile: path.join(dir, 'profile'),
+    config: path.join(dir, 'config.json'),
+    state: path.join(dir, 'state.json'),
+    loginCache: path.join(dir, 'login.json'),
+    shots: path.join(dir, 'shots'),
+  };
+}
+
+function normalizeAccounts(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .filter((a) => a && ACCOUNT_ID_RE.test(String(a.id)) && !seen.has(a.id) && seen.add(a.id))
+    .map((a) => ({
+      id: String(a.id),
+      name: String(a.name || a.id).trim().slice(0, 40) || String(a.id),
+      createdAt: a.createdAt || new Date().toISOString(),
+    }));
+}
+
+function loadAccounts() {
+  ensureDirs();
+  return normalizeAccounts(readJson(ACCOUNTS_FILE, []));
+}
+
+function saveAccounts(list) {
+  const normalized = normalizeAccounts(list);
+  writeJsonAtomic(ACCOUNTS_FILE, normalized);
+  return normalized;
+}
+
+function newAccountId(existing = []) {
+  const taken = new Set(existing.map((a) => a.id));
+  for (;;) {
+    const id = 'a' + Math.random().toString(36).slice(2, 8);
+    if (!taken.has(id)) return id;
+  }
+}
+
+function loadAccountConfig(id) {
+  const p = accountPaths(id);
+  return normalizeConfig(readJson(p.config, {}));
+}
+
+function saveAccountConfig(id, cfg) {
+  const p = accountPaths(id);
+  const normalized = normalizeConfig(cfg);
+  fs.mkdirSync(p.dir, { recursive: true });
+  writeJsonAtomic(p.config, normalized);
+  return normalized;
+}
+
+function loadAccountState(id) {
+  const s = readJson(accountPaths(id).state, {});
+  return { ...DEFAULT_STATE, ...s, history: Array.isArray(s.history) ? s.history : [] };
+}
+
+function saveAccountState(id, state) {
+  const p = accountPaths(id);
+  fs.mkdirSync(p.dir, { recursive: true });
+  const trimmed = { ...state, history: (state.history || []).slice(-300) };
+  writeJsonAtomic(p.state, trimmed);
+  return trimmed;
+}
+
+/**
+ * 确保至少有一个账号。首次升级时把旧版单账号数据（data/profile、state.json、login.json、
+ * config.json 里的好友/消息）迁移成「默认账号」，登录态不丢、不用重新扫码。
+ */
+function ensureAccounts() {
+  ensureDirs();
+  let list = loadAccounts();
+  if (list.length) return list;
+
+  const id = 'default';
+  const p = accountPaths(id);
+  fs.mkdirSync(p.dir, { recursive: true });
+
+  const legacyCfg = readJson(PATHS.config, null);
+  if (legacyCfg && !fs.existsSync(p.config)) saveAccountConfig(id, legacyCfg);
+
+  const moves = [
+    [PATHS.profile, p.profile],
+    [PATHS.state, p.state],
+    [PATHS.loginCache, p.loginCache],
+  ];
+  for (const [from, to] of moves) {
+    if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to);
+  }
+
+  list = saveAccounts([{ id, name: '默认账号', createdAt: new Date().toISOString() }]);
+  return list;
+}
+
+/** 删除账号的全部数据（含登录态）。调用方负责先关闭该账号的浏览器。 */
+function removeAccountData(id) {
+  const p = accountPaths(id);
+  fs.rmSync(p.dir, { recursive: true, force: true });
+}
+
 module.exports = {
   PATHS,
   DEFAULT_CONFIG,
@@ -166,4 +289,15 @@ module.exports = {
   saveState,
   readJson,
   writeJsonAtomic,
+  // 多账号
+  accountPaths,
+  loadAccounts,
+  saveAccounts,
+  newAccountId,
+  ensureAccounts,
+  loadAccountConfig,
+  saveAccountConfig,
+  loadAccountState,
+  saveAccountState,
+  removeAccountData,
 };

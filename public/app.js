@@ -42,6 +42,20 @@ const ui = {
   btnClearLog: $('btnClearLog'),
   lastResult: $('lastResult'),
 
+  acctList: $('acctList'),
+  btnAddAccount: $('btnAddAccount'),
+  btnRenameAccount: $('btnRenameAccount'),
+  btnDeleteAccount: $('btnDeleteAccount'),
+  logOnlyCurrent: $('logOnlyCurrent'),
+
+  remotePanel: $('remotePanel'),
+  remoteHint: $('remoteHint'),
+  remoteScreen: $('remoteScreen'),
+  remoteImg: $('remoteImg'),
+  remoteMask: $('remoteMask'),
+  remoteText: $('remoteText'),
+  btnRemoteType: $('btnRemoteType'),
+
   toast: $('toast'),
   modal: $('modal'),
   modalTitle: $('modalTitle'),
@@ -49,7 +63,14 @@ const ui = {
   modalClose: $('modalClose'),
 };
 
+const LS_ACCOUNT = 'douyinfire.account';
+const LS_LOG_FILTER = 'douyinfire.logOnlyCurrent';
+function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+
 const state = {
+  accountId: lsGet(LS_ACCOUNT) || '',
+  accounts: [],
   cfg: null,
   friends: [],       // 本次读取到的好友（含 selected）
   selected: new Set(), // 界面上的勾选
@@ -63,6 +84,7 @@ const state = {
   formDirty: false,
   selDirty: false,
   savedKey: '',
+  remote: { on: false, timer: null, size: null, inflight: false },
 };
 
 /* ---------------------------------------------------------------- 工具 */
@@ -86,6 +108,16 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/** 当前账号的接口 */
+function acctApi(path, opts) {
+  if (!state.accountId) return Promise.reject(new Error('还没有账号'));
+  return api(`/api/accounts/${encodeURIComponent(state.accountId)}${path}`, opts);
+}
+
+function currentAccount() {
+  return state.accounts.find((a) => a.id === state.accountId) || null;
+}
+
 function setBtn(btn, text, disabled) {
   if (text != null) btn.textContent = text;
   btn.disabled = !!disabled;
@@ -105,11 +137,31 @@ function esc(s) {
 }
 
 /* ---------------------------------------------------------------- 日志 */
-function appendLog(line, cls) {
+/** 历史日志行没有 accountId，按行内的 [tag@账号名] 反查 */
+function accountIdOfLine(line) {
+  const m = /\[[\w-]+@([^\]]+)\]/.exec(line || '');
+  if (!m) return '';
+  const a = state.accounts.find((x) => x.name === m[1]);
+  return a ? a.id : '?';
+}
+
+function logLineHidden(acct) {
+  return !!(ui.logOnlyCurrent.checked && acct && acct !== state.accountId);
+}
+
+function applyLogFilter() {
+  for (const el of ui.log.children) el.hidden = logLineHidden(el.dataset.acct);
+  ui.log.scrollTop = ui.log.scrollHeight;
+}
+
+function appendLog(line, cls, accountId) {
   const atBottom = ui.log.scrollTop + ui.log.clientHeight >= ui.log.scrollHeight - 30;
   const span = document.createElement('span');
   span.className = cls || 'l-info';
   span.textContent = line + '\n';
+  const acct = accountId || accountIdOfLine(line);
+  if (acct) span.dataset.acct = acct;
+  span.hidden = logLineHidden(acct);
   ui.log.appendChild(span);
   // 限制行数，避免长时间运行内存膨胀
   while (ui.log.childElementCount > 1200) ui.log.removeChild(ui.log.firstElementChild);
@@ -129,7 +181,7 @@ function connectStream() {
   es.onmessage = (ev) => {
     try {
       const d = JSON.parse(ev.data);
-      if (d.line) appendLog(d.line, d.level ? 'l-' + d.level : classify(d.line));
+      if (d.line) appendLog(d.line, d.level ? 'l-' + d.level : classify(d.line), d.accountId);
     } catch { /* ignore */ }
   };
   es.onerror = () => {
@@ -140,6 +192,171 @@ function connectStream() {
     }
   };
   es.onopen = () => { connectStream._warned = false; };
+}
+
+/* ---------------------------------------------------------------- 账号 */
+function acctSub(a) {
+  if (a.executing) return a.queued ? '排队等待发送…' : '正在发送…';
+  const parts = [a.sendTime, `${a.friends} 位好友`];
+  parts.push(a.todayDone ? '今日已完成' : (a.lastResult && a.lastResult.failed ? '上次有失败' : '今日待发送'));
+  return parts.join(' · ');
+}
+
+function renderAccounts() {
+  ui.acctList.innerHTML = state.accounts.map((a) => {
+    const cls = a.executing || a.verification ? 'busy' : a.loggedIn ? 'on' : 'off';
+    const cur = a.id === state.accountId;
+    const who = a.loggedIn ? (a.nickname ? `已登录：${a.nickname}` : '已登录') : (a.verification ? '待身份验证' : '未登录');
+    return `<button class="acct ${cls}${cur ? ' cur' : ''}" role="tab" aria-selected="${cur}" data-id="${esc(a.id)}" title="${esc(who)}">
+      <i class="dot"></i>
+      <span><span class="an">${esc(a.name)}</span><span class="as">${esc(acctSub(a))}</span></span>
+    </button>`;
+  }).join('');
+  ui.btnDeleteAccount.disabled = state.accounts.length <= 1;
+}
+
+async function refreshAccounts() {
+  const d = await api('/api/accounts');
+  state.accounts = d.accounts || [];
+  if (!state.accounts.some((a) => a.id === state.accountId) && state.accounts.length) {
+    // 记住的账号已被删除（或首次打开）：落到第一个
+    selectAccount(state.accounts[0].id, { silent: true });
+  }
+  renderAccounts();
+  return d;
+}
+
+/** 切换账号：清掉上一个账号留在界面上的一切（二维码、好友、表单、轮询） */
+function selectAccount(id, { silent = false } = {}) {
+  if (id === state.accountId && state.cfg) return;
+  state.accountId = id;
+  lsSet(LS_ACCOUNT, id);
+  clearInterval(state.pollTimer);
+  Object.assign(state, {
+    cfg: null, friends: [], selected: new Set(), loggedIn: false, verifying: false,
+    loginSession: null, qrShown: false, formDirty: false, selDirty: false, savedKey: '',
+  });
+  ui.friendSearch.value = '';
+  ui.qrFrame.innerHTML = '<div class="qrEmpty"><div class="qrSkeleton"></div><p>点击右侧按钮获取二维码</p></div>';
+  ui.qrState.className = 'qrState';
+  ui.qrState.textContent = '';
+  ui.loginHint.textContent = '用抖音 App 扫描二维码';
+  ui.btnQr.textContent = '获取二维码';
+  ui.btnQr.disabled = false;
+  showRemote(false);
+  renderFriends();
+  renderAccounts();
+  applyLogFilter();
+  if (!silent) refreshStatus();
+}
+
+async function addAccount() {
+  const name = (prompt('新账号名称（仅用于区分，比如「大号」「小号」）') || '').trim();
+  if (!name) return;
+  try {
+    const d = await api('/api/accounts', { method: 'POST', body: JSON.stringify({ name }) });
+    toast(`已添加账号「${d.account.name}」，请扫码登录`, 'ok');
+    await refreshAccounts();
+    selectAccount(d.account.id);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function renameAccount() {
+  const a = currentAccount();
+  if (!a) return;
+  const name = (prompt('账号名称', a.name) || '').trim();
+  if (!name || name === a.name) return;
+  try {
+    await api(`/api/accounts/${encodeURIComponent(a.id)}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+    toast('已重命名', 'ok');
+    await refreshAccounts();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function deleteAccount() {
+  const a = currentAccount();
+  if (!a) return;
+  if (state.accounts.length <= 1) { toast('至少保留一个账号', 'err'); return; }
+  if (!confirm(`删除账号「${a.name}」？\n\n该账号的登录态、好友选择、消息设置和发送记录都会被删除，且不可恢复。`)) return;
+  await withBusy(ui.btnDeleteAccount, '删除中…', async () => {
+    try {
+      await api(`/api/accounts/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+      toast(`已删除账号「${a.name}」`, 'ok');
+      await refreshAccounts();
+      await refreshStatus();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  renderAccounts(); // withBusy 结束会把按钮恢复可用，这里按账号数重新判定
+}
+
+/* ---------------------------------------------------------------- 远程验证 */
+function showRemote(on) {
+  if (on === state.remote.on) return;
+  state.remote.on = on;
+  ui.remotePanel.hidden = !on;
+  clearTimeout(state.remote.timer);
+  if (on) {
+    ui.remoteMask.hidden = false;
+    ui.remoteMask.textContent = '正在加载画面…';
+    ui.remoteImg.removeAttribute('src');
+    refreshRemote();
+  } else {
+    state.remote.size = null;
+  }
+}
+
+async function refreshRemote() {
+  clearTimeout(state.remote.timer);
+  if (!state.remote.on) return;
+  if (!state.remote.inflight) {
+    state.remote.inflight = true;
+    const id = state.accountId;
+    try {
+      const d = await acctApi('/remote/screen');
+      if (id === state.accountId && state.remote.on) {
+        ui.remoteImg.src = d.image;
+        state.remote.size = { w: d.width, h: d.height };
+        ui.remoteMask.hidden = true;
+      }
+    } catch (e) {
+      ui.remoteMask.hidden = false;
+      ui.remoteMask.textContent = e.message;
+    } finally {
+      state.remote.inflight = false;
+    }
+  }
+  if (state.remote.on) state.remote.timer = setTimeout(refreshRemote, 1200);
+}
+
+/** 把点在图片上的位置换算成页面坐标（图片按 contain 缩放，可能有留边） */
+function remotePoint(ev) {
+  const sz = state.remote.size;
+  if (!sz) return null;
+  const r = ui.remoteImg.getBoundingClientRect();
+  const scale = Math.min(r.width / sz.w, r.height / sz.h);
+  const ox = (r.width - sz.w * scale) / 2;
+  const oy = (r.height - sz.h * scale) / 2;
+  const x = (ev.clientX - r.left - ox) / scale;
+  const y = (ev.clientY - r.top - oy) / scale;
+  if (x < 0 || y < 0 || x > sz.w || y > sz.h) return null;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+async function remoteAction(path, body) {
+  try {
+    await acctApi(path, { method: 'POST', body: JSON.stringify(body) });
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  // 页面响应需要一点时间，稍等再刷新画面
+  setTimeout(refreshRemote, 350);
+}
+
+async function remoteSendText() {
+  const text = ui.remoteText.value;
+  if (!text) { ui.remoteText.focus(); return; }
+  await remoteAction('/remote/type', { text });
+  ui.remoteText.value = '';
 }
 
 /* ---------------------------------------------------------------- 状态渲染 */
@@ -187,7 +404,9 @@ function renderLogin(browser) {
       state.qrShown = false;
       ui.qrState.className = 'qrState warn';
       ui.qrState.textContent = sess.message || '请在浏览器窗口中完成身份验证';
-      ui.loginHint.textContent = '已为你打开浏览器窗口，请在里面完成验证';
+      ui.loginHint.textContent = sess.remote
+        ? '请在下方「远程验证」画面中完成验证'
+        : '已为你打开浏览器窗口，请在里面完成验证';
       ui.whoName.textContent = '待身份验证';
       ui.whoSub.textContent = '扫码已成功，还差抖音的身份验证';
       startLoginPoll();
@@ -208,6 +427,7 @@ function renderLogin(browser) {
     }
   }
   if (!logged && !sess) state.qrShown = false;
+  showRemote(!!(!logged && sess && sess.state === 'verify' && sess.remote));
 }
 
 function renderNext(sched) {
@@ -296,7 +516,9 @@ async function loadFriends() {
   if (!state.loggedIn) { toast('请先扫码登录', 'err'); return; }
   await withBusy(ui.btnLoadFriends, '读取中…', async () => {
     try {
-      const data = await api('/api/friends');
+      const id = state.accountId;
+      const data = await acctApi('/friends');
+      if (id !== state.accountId) return;
       state.friends = data.friends || [];
       // 服务端已选但本次未读到的，保留在勾选集合里（避免误清）
       renderFriends();
@@ -313,7 +535,7 @@ async function startQr(auto = false, force = false) {
   if (state.loggedIn) { toast('已登录'); return; }
   try {
     await withBusy(ui.btnQr, '获取中…', async () => {
-      const r = await api('/api/login/qr', { method: 'POST', body: JSON.stringify({ force }) });
+      const r = await acctApi('/login/qr', { method: 'POST', body: JSON.stringify({ force }) });
       if (r.alreadyLoggedIn) {
         toast('已处于登录状态', 'ok');
         await refreshStatus();
@@ -352,9 +574,12 @@ function startLoginPoll() {
       return;
     }
     try {
-      const s = await api('/api/login/state');
+      const id = state.accountId;
+      const s = await acctApi('/login/state');
+      if (id !== state.accountId) { clearInterval(state.pollTimer); return; }
       if (s.loggedIn) {
         clearInterval(state.pollTimer);
+        showRemote(false);
         toast('登录成功', 'ok');
         await refreshStatus();
         if (!state.friends.length) setTimeout(loadFriends, 1200);
@@ -363,6 +588,7 @@ function startLoginPoll() {
         ticks = 0;
         ui.qrState.className = 'qrState warn';
         ui.qrState.textContent = s.loginSession.message || '请在浏览器窗口中完成身份验证';
+        showRemote(!!s.loginSession.remote);
       } else if (s.loginSession && (s.loginSession.state === 'expired' || s.loginSession.state === 'failed')) {
         clearInterval(state.pollTimer);
         ui.qrState.className = 'qrState err';
@@ -395,7 +621,7 @@ function readConfigForm() {
 async function saveConfig() {
   await withBusy(ui.btnSaveConfig, '保存中…', async () => {
     try {
-      const data = await api('/api/config', {
+      const data = await acctApi('/config', {
         method: 'PUT',
         body: JSON.stringify(readConfigForm()),
       });
@@ -413,7 +639,7 @@ async function saveFriends() {
   await withBusy(ui.btnSaveFriends, '保存中…', async () => {
     try {
       const names = [...state.selected];
-      await api('/api/friends/select', {
+      await acctApi('/friends/select', {
         method: 'POST',
         body: JSON.stringify({ names }),
       });
@@ -429,11 +655,12 @@ async function saveFriends() {
 async function runNow() {
   if (!state.loggedIn) { toast('请先扫码登录', 'err'); return; }
   if (!state.selected.size) { toast('还没有选择好友', 'err'); return; }
-  if (!confirm(`立即向已选 ${state.selected.size} 位好友发送消息？`)) return;
+  const acct = currentAccount();
+  if (!confirm(`用账号「${acct ? acct.name : ''}」立即向已选 ${state.selected.size} 位好友发送消息？`)) return;
 
   await withBusy(ui.btnRunNow, '执行中…', async () => {
     try {
-      const data = await api('/api/run-now', { method: 'POST', body: '{}' });
+      const data = await acctApi('/run-now', { method: 'POST', body: '{}' });
       const r = data.result || {};
       toast(`完成：成功 ${r.ok || 0} / 共 ${r.total || 0}${r.failed ? '，失败 ' + r.failed : ''}`,
         r.failed ? 'err' : 'ok');
@@ -447,7 +674,10 @@ async function runNow() {
 /* ---------------------------------------------------------------- 状态刷新 */
 async function refreshStatus() {
   try {
-    const d = await api('/api/status');
+    await refreshAccounts();
+    const id = state.accountId;
+    const d = await acctApi('/status');
+    if (id !== state.accountId) return null; // 请求期间切换了账号，丢弃旧结果
     ui.clock.textContent = `北京时间 ${d.now}`;
     // 第一次渲染强制填充，之后交给脏标记决定是否覆盖
     const first = !state.cfg;
@@ -479,10 +709,11 @@ function bind() {
   ui.btnRefreshQr.addEventListener('click', refreshQr);
 
   ui.btnLogout.addEventListener('click', async () => {
-    if (!confirm('退出后需要重新扫码才能发送，确认退出登录？')) return;
+    const acct = currentAccount();
+    if (!confirm(`退出账号「${acct ? acct.name : ''}」的抖音登录？退出后需要重新扫码才能发送。`)) return;
     await withBusy(ui.btnLogout, '退出中…', async () => {
       try {
-        await api('/api/logout', { method: 'POST', body: '{}' });
+        await acctApi('/logout', { method: 'POST', body: '{}' });
         state.friends = [];
         state.selected.clear();
         renderFriends();
@@ -536,10 +767,39 @@ function bind() {
 
   ui.btnClearLog.addEventListener('click', () => { ui.log.textContent = ''; });
 
+  ui.acctList.addEventListener('click', (ev) => {
+    const el = ev.target.closest('.acct');
+    if (el) selectAccount(el.dataset.id);
+  });
+  ui.remoteImg.addEventListener('click', (ev) => {
+    const pt = remotePoint(ev);
+    if (pt) remoteAction('/remote/click', pt);
+  });
+  ui.btnRemoteType.addEventListener('click', remoteSendText);
+  ui.remoteText.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); remoteSendText(); }
+  });
+  ui.remotePanel.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button[data-key],button[data-scroll]');
+    if (!b) return;
+    if (b.dataset.key) remoteAction('/remote/key', { key: b.dataset.key });
+    else remoteAction('/remote/scroll', { dy: Number(b.dataset.scroll) });
+  });
+
+  ui.btnAddAccount.addEventListener('click', addAccount);
+  ui.btnRenameAccount.addEventListener('click', renameAccount);
+  ui.btnDeleteAccount.addEventListener('click', deleteAccount);
+
+  ui.logOnlyCurrent.checked = lsGet(LS_LOG_FILTER) === '1';
+  ui.logOnlyCurrent.addEventListener('change', () => {
+    lsSet(LS_LOG_FILTER, ui.logOnlyCurrent.checked ? '1' : '0');
+    applyLogFilter();
+  });
+
   ui.btnDiagnose.addEventListener('click', async () => {
     await withBusy(ui.btnDiagnose, '检查中…', async () => {
       try {
-        const d = await api('/api/diagnose');
+        const d = await acctApi('/diagnose');
         openModal('页面诊断', JSON.stringify(d.info, null, 2));
       } catch (e) { openModal('页面诊断', '失败：' + e.message); }
     });

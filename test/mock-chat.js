@@ -261,10 +261,32 @@ h2{margin:0 0 8px;font-size:22px}
   <h2>身份验证</h2>
   <p class="sub_yy">为保障账号安全，请先完成身份验证，以确保为本人操作</p>
   <div class="opt_uu"><span>手机刷脸验证</span><span>›</span></div>
-  <div class="opt_uu"><span>接收短信验证码</span><span>›</span></div>
+  <div class="opt_uu" id="optSms" style="cursor:pointer"><span>接收短信验证码</span><span>›</span></div>
   <div class="opt_uu"><span>发送短信验证</span><span>›</span></div>
-  <div class="hint_rr">测试页：出现本页说明已识别到「身份验证」</div>
-</div></body></html>`;
+  <div id="smsBox" style="display:none;margin-top:12px">
+    <input id="smsCode" placeholder="请输入验证码" style="width:200px;padding:10px;font-size:16px" />
+    <button id="smsOk" style="padding:10px 18px;font-size:15px">验证</button>
+    <div id="smsErr" style="color:#e33;font-size:13px;margin-top:6px"></div>
+  </div>
+  <div class="hint_rr">测试页：出现本页说明已识别到「身份验证」。短信验证码固定为 123456</div>
+</div>
+<script>
+document.getElementById('optSms').onclick = () => {
+  document.getElementById('smsBox').style.display = 'block';
+  document.getElementById('smsCode').focus();
+};
+const submit = () => {
+  if (document.getElementById('smsCode').value.trim() === '123456') {
+    document.cookie = 'sessionid=mock_verified_session; path=/';
+    location.href = '/chat';
+  } else {
+    document.getElementById('smsErr').textContent = '验证码错误';
+  }
+};
+document.getElementById('smsOk').onclick = submit;
+document.getElementById('smsCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+</script>
+</body></html>`;
 }
 
 // ---------------------------------------------------------------- 服务

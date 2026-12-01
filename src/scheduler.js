@@ -18,8 +18,9 @@ const MAX_RETRIES = 5;
  * - 同一天只成功执行一次（以 state.lastRunDate 为准）
  */
 class Scheduler {
-  constructor({ getConfig, getState, saveStateFn, runner, onRun }) {
+  constructor({ getConfig, getState, saveStateFn, runner, onRun, logger }) {
     this.getConfig = getConfig;
+    this.log = logger || log;
     this.getState = getState || loadState;
     this.saveState = saveStateFn || saveState;
     this.runner = runner; // async () => result
@@ -34,7 +35,7 @@ class Scheduler {
   start() {
     this.stopped = false;
     this._schedule();
-    log.info('定时任务已启动');
+    this.log.info('定时任务已启动');
   }
 
   stop() {
@@ -44,7 +45,7 @@ class Scheduler {
     this.timer = null;
     this.retryTimer = null;
     this.nextAt = null;
-    log.info('定时任务已停止');
+    this.log.info('定时任务已停止');
   }
 
   info() {
@@ -66,10 +67,12 @@ class Scheduler {
 
   _schedule() {
     if (this.stopped) return;
+    // 补发/重试/跳过路径都会再次调用这里，先清掉旧定时器，避免同一时刻挂多个
+    if (this.timer) clearTimeout(this.timer);
     const cfg = this.getConfig();
     const wait = msUntil(cfg.sendTime);
     this.nextAt = Date.now() + wait;
-    log.info(`下次执行：${shanghaiStamp(new Date(this.nextAt))}（${Math.round(wait / 1000)} 秒后）`);
+    this.log.info(`下次执行：${shanghaiStamp(new Date(this.nextAt))}（${Math.round(wait / 1000)} 秒后）`);
 
     this.timer = setTimeout(() => this._fire('schedule'), wait);
     if (this.timer.unref) this.timer.unref();
@@ -85,7 +88,7 @@ class Scheduler {
     const passedMs = this._msSinceTodayTarget(cfg.sendTime);
     // passedMs < 0 → 今天这次还没到，等定时器即可
     if (passedMs >= 0 && passedMs <= CATCHUP_WINDOW_MS) {
-      log.warn(`今天 ${cfg.sendTime} 已过 ${Math.round(passedMs / 60000)} 分钟且尚未成功，立即补发`);
+      this.log.warn(`今天 ${cfg.sendTime} 已过 ${Math.round(passedMs / 60000)} 分钟且尚未成功，立即补发`);
       await this._fire('catchup');
     }
   }
@@ -107,19 +110,19 @@ class Scheduler {
 
   async _fire(reason) {
     if (this.running) {
-      log.warn('上一次任务仍在执行，跳过本次触发');
+      this.log.warn('上一次任务仍在执行，跳过本次触发');
       return null;
     }
     const today = shanghaiDate();
     let state = this.getState();
     if (state.lastRunDate === today && reason !== 'manual') {
-      log.info(`今天（${today}）已完成，跳过`);
+      this.log.info(`今天（${today}）已完成，跳过`);
       this._schedule();
       return null;
     }
 
     this.running = true;
-    log.info(`开始执行续火花任务（触发原因：${reason}）`);
+    this.log.info(`开始执行续火花任务（触发原因：${reason}）`);
     let result = null;
     try {
       result = await this.runner();
@@ -149,13 +152,12 @@ class Scheduler {
           error: (result && result.error) || '',
         },
         history: [...prevHistory, ...newHistory],
-        // 记录当天的重试次数，用于失败后的分时段重试
-        retry: {
-          date: today,
-          attempts: reason === 'schedule' || reason === 'catchup'
-            ? (state.retry && state.retry.date === today ? (state.retry.attempts || 0) + 1 : 1)
-            : (state.retry && state.retry.date === today ? state.retry.attempts || 0 : 0),
-        },
+        // 记录当天的自动执行次数（定时/补发/重试都算），用于限制当天重试上限；
+        // 手动执行不计数
+        retry: (() => {
+          const prev = state.retry && state.retry.date === today ? state.retry.attempts || 0 : 0;
+          return { date: today, attempts: reason === 'manual' ? prev : prev + 1 };
+        })(),
       };
 
       if (okAll) {
@@ -164,7 +166,7 @@ class Scheduler {
       }
       state = this.saveState(next);
 
-      log[okAll ? 'ok' : 'warn'](
+      this.log[okAll ? 'ok' : 'warn'](
         `任务结束：成功 ${result?.ok ?? 0} / 总计 ${result?.total ?? 0}，失败 ${result?.failed ?? 0}`
       );
       this.onRun(result);
@@ -172,9 +174,19 @@ class Scheduler {
       // 失败则安排当天内的分时段重试（手动执行不排重试，避免用户测试时被反复打扰）
       if (!okAll && reason !== 'manual') this._scheduleRetry();
     } catch (e) {
-      log.error('任务执行异常:', e.message);
+      this.log.error('任务执行异常:', e.message);
       this.onRun({ error: e.message });
-      if (reason !== 'manual') this._scheduleRetry();
+      if (reason !== 'manual') {
+        // 异常也要计入当天次数，否则会无限重试
+        try {
+          const st = this.getState();
+          const prev = st.retry && st.retry.date === today ? st.retry.attempts || 0 : 0;
+          this.saveState({ ...st, retry: { date: today, attempts: prev + 1 } });
+        } catch (se) {
+          this.log.error('保存重试次数失败:', se.message);
+        }
+        this._scheduleRetry();
+      }
     } finally {
       this.running = false;
       if (reason !== 'manual') this._schedule();
@@ -189,16 +201,16 @@ class Scheduler {
     const today = shanghaiDate();
     const attempts = state.retry && state.retry.date === today ? (state.retry.attempts || 0) : 0;
     if (attempts >= MAX_RETRIES) {
-      log.warn(`今天已重试 ${attempts} 次，仍失败，等明天再试`);
+      this.log.warn(`今天已重试 ${attempts} 次，仍失败，等明天再试`);
       return;
     }
     if (this.retryTimer) clearTimeout(this.retryTimer);
     const delay = RETRY_INTERVAL_MS;
     const at = new Date(Date.now() + delay);
-    log.warn(`将在 ${shanghaiStamp(at)} 重试（第 ${attempts + 1}/${MAX_RETRIES} 次）`);
+    this.log.warn(`将在 ${shanghaiStamp(at)} 重试（第 ${attempts + 1}/${MAX_RETRIES} 次）`);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      this._fire('retry').catch((e) => log.error('重试失败:', e.message));
+      this._fire('retry').catch((e) => this.log.error('重试失败:', e.message));
     }, delay);
     if (this.retryTimer.unref) this.retryTimer.unref();
   }

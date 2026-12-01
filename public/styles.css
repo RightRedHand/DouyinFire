@@ -574,6 +574,115 @@ input[type="time"].input { font-variant-numeric: tabular-nums; }
 ::-webkit-scrollbar-thumb { background: #2b323b; border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: #3a424e; background-clip: padding-box; }
 
+/* ---------------------------------------------------------------- 账号栏 */
+.acctBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.acctList {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.acct {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 13px 8px 11px;
+  min-width: 150px;
+  text-align: left;
+  color: var(--text-dim);
+  font: inherit;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+  flex: none;
+}
+
+.acct:hover { border-color: #39414d; color: var(--text); }
+.acct.cur {
+  color: var(--text);
+  border-color: rgba(254, 44, 85, .55);
+  background: linear-gradient(180deg, rgba(254, 44, 85, .12), var(--card));
+}
+
+.acct .dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--text-mute);
+  flex: none;
+}
+.acct.on .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(34, 197, 94, .16); }
+.acct.off .dot { background: var(--err); }
+.acct.busy .dot { background: var(--warn); animation: blink 1s infinite; }
+
+.acct .an { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.acct .as {
+  display: block;
+  font-size: 11px;
+  color: var(--text-mute);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.acctTools { display: flex; gap: 6px; flex: none; }
+.btn.subtle.danger { color: #ffb4b4; }
+
+.switch.small { font-size: 12px; }
+.switch.small input { width: 30px; height: 17px; }
+.switch.small input::after { width: 13px; height: 13px; }
+.switch.small input:checked::after { transform: translateX(13px); }
+
+/* ---------------------------------------------------------------- 远程验证 */
+.remotePanel {
+  border-top: 1px solid var(--line-soft);
+  padding: 14px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remotePanel[hidden] { display: none; }
+.remoteHead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.remoteScreen {
+  position: relative;
+  border: 1px solid rgba(245, 158, 11, .45);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #000;
+  aspect-ratio: 16 / 10;
+}
+.remoteScreen img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: crosshair;
+  user-select: none;
+}
+.remoteMask {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+  font-size: 13px;
+  background: rgba(0, 0, 0, .55);
+  pointer-events: none;
+}
+.remoteMask[hidden] { display: none; }
+.remoteTools { display: flex; gap: 6px; flex-wrap: wrap; }
+.remoteTools .input { flex: 1 1 220px; min-width: 0; }
+
 /* ---------------------------------------------------------------- 响应式 */
 @media (max-width: 720px) {
   .topbar { padding: 12px 14px; flex-wrap: wrap; }
@@ -588,4 +697,5 @@ input[type="time"].input { font-variant-numeric: tabular-nums; }
   .friendGrid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .cardFoot { flex-direction: column; align-items: stretch; }
   .footActions { justify-content: flex-end; }
+  .acctTools { width: 100%; justify-content: flex-end; }
 }

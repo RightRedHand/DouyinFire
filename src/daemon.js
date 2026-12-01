@@ -138,18 +138,23 @@ async function status() {
   console.log('──────────────────');
   console.log(`进程 PID：${alive(pid) ? pid : '未运行'}`);
   console.log(`管理界面：${h.up ? `http://${cfg.host}:${cfg.port}` : `未响应（http://${cfg.host}:${cfg.port}）`}`);
-  if (h.up && h.data) {
-    const d = h.data;
-    const b = d.browser || {};
-    // 浏览器空闲被关掉时读到的是缓存结果，标注清楚，别让人以为掉线了
-    const loginText = b.loggedIn
-      ? `已登录 ${b.nickname || ''}`.trim() + (b.loginCached ? '（上次校验，浏览器未运行）' : '')
-      : (b.loginCached ? '未登录（上次校验）' : '未登录');
-    console.log(`登录状态：${loginText}`);
-    console.log(`选定好友：${d.config.friends.length} 位`);
-    console.log(`发送时间：每天 ${d.config.sendTime}`);
-    console.log(`下次执行：${d.scheduler.nextAt || '-'}`);
-    console.log(`今日状态：${d.scheduler.todayDone ? '已完成' : '待执行'}`);
+  if (h.up) {
+    const r = await httpGet(`http://${cfg.host}:${cfg.port}/api/accounts`);
+    let accounts = [];
+    try { accounts = JSON.parse(r.body).accounts || []; } catch { /* 旧版服务没有该接口 */ }
+    console.log(`账号数量：${accounts.length}`);
+    for (const a of accounts) {
+      // 浏览器空闲被关掉时读到的是缓存结果，标注清楚，别让人以为掉线了
+      const loginText = a.loggedIn
+        ? `已登录 ${a.nickname || ''}`.trim() + (a.loginCached ? '（上次校验）' : '')
+        : (a.verification ? '待身份验证' : '未登录');
+      const today = a.executing ? '发送中' : a.todayDone ? '今日已完成' : '今日待执行';
+      console.log('');
+      console.log(`  ▸ ${a.name}（${a.id}）`);
+      console.log(`    登录状态：${loginText}`);
+      console.log(`    好友 / 时间：${a.friends} 位，每天 ${a.sendTime}`);
+      console.log(`    下次执行：${a.nextAt || '-'}    ${today}`);
+    }
   }
   return 0;
 }

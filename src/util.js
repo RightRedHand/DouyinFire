@@ -47,10 +47,25 @@ function ensureLogDir() {
   if (!fs.existsSync(PATHS.logs)) fs.mkdirSync(PATHS.logs, { recursive: true });
 }
 
+/** 所有 Logger 实例共用的订阅者，保证 browser/scheduler 等模块的日志也能实时推给 SSE */
+const LOG_BUS = new Set();
+
 class Logger {
-  constructor(tag = 'app') {
+  /**
+   * @param {string} tag 模块名
+   * @param {{ accountId?: string, accountName?: () => string }} [opts]
+   *   绑定到某个账号时，日志行显示为 [tag@账号名]，SSE 事件带 accountId 供界面筛选
+   */
+  constructor(tag = 'app', opts = {}) {
     this.tag = tag;
-    this.bus = new Set();
+    this.accountId = opts.accountId || '';
+    this.accountName = opts.accountName || null;
+    this.bus = LOG_BUS;
+  }
+
+  /** 派生一个绑定账号的 Logger（共用同一个订阅者集合） */
+  forAccount(accountId, accountName) {
+    return new Logger(this.tag, { accountId, accountName });
   }
   _write(level, args) {
     const msg = args
@@ -62,14 +77,18 @@ class Logger {
         return String(a);
       })
       .join(' ');
-    const line = `[${shanghaiStamp()}] [${level}] [${this.tag}] ${msg}`;
+    let label = this.tag;
+    if (this.accountName) {
+      try { label += '@' + this.accountName(); } catch { /* ignore */ }
+    }
+    const line = `[${shanghaiStamp()}] [${level}] [${label}] ${msg}`;
     try {
       ensureLogDir();
       fs.appendFileSync(PATHS.appLog, line + '\n', 'utf8');
     } catch { /* 日志失败不影响主流程 */ }
     // 广播给 SSE 订阅者
     for (const fn of this.bus) {
-      try { fn({ level, tag: this.tag, msg, ts: Date.now(), line }); } catch { /* ignore */ }
+      try { fn({ level, tag: this.tag, accountId: this.accountId, msg, ts: Date.now(), line }); } catch { /* ignore */ }
     }
     // eslint-disable-next-line no-console
     (level === 'error' ? console.error : console.log)(line);

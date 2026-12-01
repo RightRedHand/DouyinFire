@@ -34,6 +34,23 @@ const VERIFY_HINT = [
   '身份验证', '刷脸验证', '接收短信验证码', '发送短信验证', '为保障账号安全',
 ];
 
+/**
+ * 当前环境能否弹出可见浏览器窗口。
+ * 没有图形界面的 Linux 服务器（无 DISPLAY / WAYLAND_DISPLAY）开不了窗口，
+ * 身份验证改为在管理界面里「远程验证」。
+ * 可用 DOUYINFIRE_REMOTE_VERIFY=1 强制远程验证，=0 强制弹窗。
+ */
+function canShowWindow() {
+  const forced = process.env.DOUYINFIRE_REMOTE_VERIFY;
+  if (forced === '1') return false;
+  if (forced === '0') return true;
+  if (process.platform === 'darwin' || process.platform === 'win32') return true;
+  return !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+}
+
+/** 远程验证允许发送的按键 */
+const REMOTE_KEYS = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+
 /** 发送失败/被限制时页面上会出现的提示词 */
 const SEND_ERROR_WORDS = [
   '发送失败', '消息发送失败', '不能发送', '无法发送', '已被限制', '操作频繁',
@@ -67,8 +84,16 @@ const SEARCH_SELECTORS = [
  * 抖音 Web 端自动化。单实例持有持久化 profile，登录态跨进程复用。
  */
 class DouyinBrowser {
-  constructor(getConfig) {
+  /**
+   * @param {() => object} getConfig
+   * @param {{ paths?: {profile:string, loginCache:string, shots:string}, logger?: Logger }} [opts]
+   *   多账号时每个账号传入自己的 profile / 登录缓存目录和带账号标签的 logger；
+   *   不传则沿用旧版单账号的全局路径（测试与兼容用）
+   */
+  constructor(getConfig, opts = {}) {
     this.getConfig = getConfig;
+    this.paths = opts.paths || { profile: PATHS.profile, loginCache: PATHS.loginCache, shots: PATHS.shots };
+    this.log = opts.logger || log;
     this.context = null;
     this.page = null;
     this.launching = null;
@@ -83,6 +108,8 @@ class DouyinBrowser {
     /** 为完成身份验证而强制显示浏览器窗口（登录完成后复位） */
     this.forceVisible = false;
     this.openingVisible = null;
+    /** 无图形界面时：身份验证在管理界面里远程完成（不重开浏览器，验证会话不丢） */
+    this.remoteVerify = false;
   }
 
   logActivity() {
@@ -96,7 +123,7 @@ class DouyinBrowser {
     if (!this.context) return;
     this.idleTimer = setTimeout(() => {
       if (this.busy) return; // 任务中不关
-      log.info('空闲超时，自动关闭浏览器（节省内存，定时任务会自行拉起）');
+      this.log.info('空闲超时，自动关闭浏览器（节省内存，定时任务会自行拉起）');
       this.close().catch(() => {});
     }, Math.max(60 * 1000, idleCloseMs));
     if (this.idleTimer.unref) this.idleTimer.unref();
@@ -113,7 +140,7 @@ class DouyinBrowser {
     this.launching = (async () => {
       const cfg = this.getConfig();
       ensureDirs();
-      fs.mkdirSync(PATHS.profile, { recursive: true });
+      fs.mkdirSync(this.paths.profile, { recursive: true });
 
       const launchOptions = {
         // forceVisible：扫码后遇到身份验证时，必须显示窗口让人工刷脸/收短信
@@ -134,8 +161,8 @@ class DouyinBrowser {
       };
       if (cfg.executablePath) launchOptions.executablePath = cfg.executablePath;
 
-      log.info('启动浏览器（持久化 profile）…');
-      this.context = await chromium.launchPersistentContext(PATHS.profile, launchOptions);
+      this.log.info('启动浏览器（持久化 profile）…');
+      this.context = await chromium.launchPersistentContext(this.paths.profile, launchOptions);
 
       // 降低自动化指纹
       await this.context.addInitScript(() => {
@@ -146,15 +173,15 @@ class DouyinBrowser {
 
       this.page = this.context.pages()[0] || (await this.context.newPage());
       this.page.setDefaultTimeout(20000);
-      this.page.on('crash', () => log.error('页面崩溃'));
+      this.page.on('crash', () => this.log.error('页面崩溃'));
       this.context.on('close', () => {
-        log.warn('浏览器已关闭');
+        this.log.warn('浏览器已关闭');
         this.context = null;
         this.page = null;
       });
 
       this.logActivity();
-      log.ok('浏览器已启动');
+      this.log.ok('浏览器已启动');
       return this.page;
     })();
 
@@ -172,7 +199,7 @@ class DouyinBrowser {
     this.page = null;
     if (ctx) {
       try { await ctx.close(); } catch { /* ignore */ }
-      log.info('浏览器已关闭');
+      this.log.info('浏览器已关闭');
     }
   }
 
@@ -230,7 +257,7 @@ class DouyinBrowser {
    */
   _rememberLogin(loggedIn, nickname) {
     try {
-      const prev = readJson(PATHS.loginCache, {});
+      const prev = readJson(this.paths.loginCache, {});
       // 状态没变就不写盘：status() 会被前端每 5 秒轮询一次，没必要每次都落一次文件
       if (prev.loggedIn === !!loggedIn && (prev.nickname || '') === (nickname || '')) {
         return prev;
@@ -242,7 +269,7 @@ class DouyinBrowser {
         // 确认已登录才更新时间戳；掉线时保留上次成功登录的时间便于排查
         lastOkAt: loggedIn ? shanghaiStamp() : (prev.lastOkAt || ''),
       };
-      writeJsonAtomic(PATHS.loginCache, next);
+      writeJsonAtomic(this.paths.loginCache, next);
       return next;
     } catch {
       return null;
@@ -252,7 +279,7 @@ class DouyinBrowser {
   /** 读取登录状态缓存（浏览器未运行时的兜底答案） */
   _cachedLogin() {
     try {
-      return readJson(PATHS.loginCache, {});
+      return readJson(this.paths.loginCache, {});
     } catch {
       return {};
     }
@@ -274,10 +301,10 @@ class DouyinBrowser {
       const loggedIn = await this.isLoggedIn();
       const nickname = loggedIn ? await this.readNickname() : '';
       this._rememberLogin(loggedIn, nickname);
-      log.info(loggedIn ? `登录态有效${nickname ? '（' + nickname + '）' : ''}` : '当前未登录，需要扫码');
+      this.log.info(loggedIn ? `登录态有效${nickname ? '（' + nickname + '）' : ''}` : '当前未登录，需要扫码');
       return loggedIn;
     } catch (e) {
-      log.warn('启动时校验登录态失败:', e.message);
+      this.log.warn('启动时校验登录态失败:', e.message);
       return false;
     }
   }
@@ -362,17 +389,20 @@ class DouyinBrowser {
     if (!force) {
       const cached = this.cachedQr();
       if (cached) {
-        log.info('复用现有二维码');
+        this.log.info('复用现有二维码');
         return { alreadyLoggedIn: false, ...cached, reused: true };
       }
     }
 
+    this.cancelLoginPoll();
+    if (this.openingVisible) await this.openingVisible.catch(() => {});
     const page = await this.ensurePage();
     this.busy = true;
+    this.remoteVerify = false;
     this.loginSession = { state: 'pending', startedAt: Date.now() };
 
     try {
-      log.info('打开抖音聊天页，准备二维码…');
+      this.log.info('打开抖音聊天页，准备二维码…');
       await page.goto(CHAT_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
 
       // 已登录就直接返回
@@ -381,7 +411,7 @@ class DouyinBrowser {
         if (await this.isLoggedIn()) {
           this.loginSession = { state: 'success', startedAt: Date.now(), message: '已处于登录状态' };
           this.qrDataUrl = '';
-          log.ok('检测到已登录');
+          this.log.ok('检测到已登录');
           return { alreadyLoggedIn: true, qr: null };
         }
       }
@@ -389,14 +419,14 @@ class DouyinBrowser {
       const qr = await this.waitForQr(page);
       if (!qr) {
         this.loginSession = { state: 'failed', startedAt: Date.now(), message: '未找到二维码元素' };
-        log.error('未找到二维码，可能页面结构变化或被风控');
+        this.log.error('未找到二维码，可能页面结构变化或被风控');
         throw new Error('未找到二维码，请改用「显示浏览器窗口」方式重试');
       }
 
       this.qrDataUrl = qr;
       this.qrAt = Date.now();
-      log.ok('二维码就绪，等待扫码');
-      this._pollLogin(page).catch((e) => log.error('登录轮询异常:', e.message));
+      this.log.ok('二维码就绪，等待扫码');
+      this._pollLogin(page).catch((e) => this.log.error('登录轮询异常:', e.message));
       return { alreadyLoggedIn: false, qr, expiresIn: 300 };
     } finally {
       this.busy = false;
@@ -464,19 +494,45 @@ class DouyinBrowser {
     }
   }
 
+  /** 让正在进行的扫码轮询在下一轮自行退出 */
+  cancelLoginPoll() {
+    this.pollGen = (this.pollGen || 0) + 1;
+  }
+
   /** 轮询扫码结果，最长 5 分钟（遇到身份验证时自动延长） */
   async _pollLogin(page) {
     let deadline = Date.now() + 5 * 60 * 1000;
     let tick = 0;
     let verifyNoted = false; // 「身份验证」提示与延长等待只做一次
+    // 刷新二维码会开始新一轮轮询；旧轮询发现自己过期就退出，避免两轮互相改写登录状态
+    const gen = (this.pollGen = (this.pollGen || 0) + 1);
+    const stale = () => gen !== this.pollGen;
     while (Date.now() < deadline) {
       await sleep(2000);
+      if (stale()) return;
       tick += 1;
       this.logActivity(); // 轮询中保持活跃，别让空闲关闭打断人工验证
 
       // 扫码后可能弹出身份验证：无头模式下用户看不见，
       // 这里必须主动开窗口，否则永远等不到 sessionid。
       if (await this.verificationVisible(page)) {
+        // 没有图形界面：保持当前无头页面不动，让用户在管理界面里远程操作
+        if (!this.forceVisible && (this.remoteVerify || !canShowWindow())) {
+          this.loginSession = {
+            state: 'verify',
+            remote: true,
+            startedAt: this.loginSession?.startedAt || Date.now(),
+            message: '扫码已成功，但抖音要求身份验证。请在下方「远程验证」画面中操作：选择验证方式、输入短信验证码',
+          };
+          if (!this.remoteVerify) {
+            this.remoteVerify = true;
+            deadline = Date.now() + 10 * 60 * 1000; // 人工验证给足 10 分钟
+            tick = 0;
+            this.log.warn('检测到「身份验证」：当前环境没有图形界面，请在管理界面的「远程验证」画面中完成（10 分钟内有效）');
+          }
+          continue;
+        }
+
         this.loginSession = {
           state: 'verify',
           startedAt: this.loginSession?.startedAt || Date.now(),
@@ -490,6 +546,7 @@ class DouyinBrowser {
         }
         // 首次进入验证：需要时切到可见窗口
         const justSwitched = this.forceVisible ? false : await this.openVisibleForVerification();
+        if (stale()) return;
 
         if (!this.forceVisible) {
           this.loginSession = {
@@ -506,7 +563,7 @@ class DouyinBrowser {
           if (justSwitched) page = this.page;
           deadline = Date.now() + 10 * 60 * 1000; // 人工验证给足 10 分钟
           tick = 0;
-          log.warn('等待你在浏览器窗口中完成身份验证…');
+          this.log.warn('等待你在浏览器窗口中完成身份验证…');
 
           // 新窗口有时会回到二维码界面（验证会话未延续），
           // 这时把窗口里的二维码同步给网页，用户可直接在窗口里继续。
@@ -521,7 +578,7 @@ class DouyinBrowser {
                 startedAt: this.loginSession?.startedAt || Date.now(),
                 message: '已打开浏览器窗口：请在该窗口里重新扫一次码，随后弹出的身份验证也在窗口里完成',
               };
-              log.warn('可见窗口回到二维码界面，已同步新二维码');
+              this.log.warn('可见窗口回到二维码界面，已同步新二维码');
             }
           }
         }
@@ -537,7 +594,8 @@ class DouyinBrowser {
           // 若这次是为了人工验证才开的可见窗口，登录后要收回静默模式
           const restoreHeadless = this.forceVisible && this.getConfig().headless !== false;
           this.forceVisible = false; // 登录完成，之后回到后台无头运行
-          log.ok('扫码登录成功');
+          this.remoteVerify = false;
+          this.log.ok('扫码登录成功');
           this._rememberLogin(true, '');
           // 登录后回到聊天页，等待 cookie 落盘与会话列表加载
           await page.goto(CHAT_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
@@ -545,7 +603,7 @@ class DouyinBrowser {
           if (restoreHeadless) {
             // cookie 已写入持久化 profile，关窗不会丢登录态
             await this.close();
-            log.info('已关闭验证窗口，之后按后台静默方式运行');
+            this.log.info('已关闭验证窗口，之后按后台静默方式运行');
           }
           return;
         }
@@ -555,7 +613,7 @@ class DouyinBrowser {
       if (tick % 5 === 0) {
         const expired = await this._qrExpired(page);
         if (expired) {
-          log.warn('二维码已过期，尝试刷新');
+          this.log.warn('二维码已过期，尝试刷新');
           const refreshed = await this._refreshQr(page);
           if (refreshed) {
             const again = await this._readQrImage(page);
@@ -564,16 +622,24 @@ class DouyinBrowser {
           if (!refreshed) {
             this.loginSession = { state: 'expired', startedAt: this.loginSession?.startedAt || Date.now(), message: '二维码已过期，请重新获取' };
             this.forceVisible = false;
+            this.remoteVerify = false;
             return;
           }
         }
       }
     }
-    this.loginSession = { state: 'expired', startedAt: this.loginSession?.startedAt || Date.now(), message: '等待扫码超时' };
+    if (stale()) return;
+    const wasVerifying = this.remoteVerify || this.forceVisible;
+    this.loginSession = {
+      state: 'expired',
+      startedAt: this.loginSession?.startedAt || Date.now(),
+      message: wasVerifying ? '身份验证超时，请重新获取二维码' : '等待扫码超时',
+    };
     this.qrDataUrl = '';
     this.qrAt = 0;
     this.forceVisible = false;
-    log.warn('等待扫码超时');
+    this.remoteVerify = false;
+    this.log.warn('等待扫码超时');
   }
 
   /** 扫码后是否弹出「身份验证」（刷脸/短信）——这一层不通过不会下发登录态 */
@@ -601,23 +667,73 @@ class DouyinBrowser {
     if (this.forceVisible) return false;
     if (this.openingVisible) return this.openingVisible;
     this.openingVisible = (async () => {
-      log.warn('检测到「身份验证」：需要你亲自刷脸或收短信，正在打开可见浏览器窗口…');
+      this.log.warn('检测到「身份验证」：需要你亲自刷脸或收短信，正在打开可见浏览器窗口…');
       this.forceVisible = true;
       try {
         await this.close();
         const page = await this.ensurePage();
         await page.goto(CHAT_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
         await sleep(3000);
-        log.warn('浏览器窗口已打开，请在窗口中完成身份验证');
+        this.log.warn('浏览器窗口已打开，请在窗口中完成身份验证');
         return true;
       } catch (e) {
-        log.error('打开可见窗口失败:', e.message);
+        // 复位，否则轮询会误以为窗口已打开，白等 10 分钟
+        this.forceVisible = false;
+        this.log.error('打开可见窗口失败:', e.message);
         return false;
       } finally {
         this.openingVisible = null;
       }
     })();
     return this.openingVisible;
+  }
+
+  // ---------------------------------------------------------------- 远程验证
+  // 只在「身份验证」进行中开放：把无头页面的画面给到管理界面，并转发点击 / 输入。
+
+  _remotePage() {
+    const s = this.loginSession;
+    if (!s || s.state !== 'verify' || !s.remote) throw new Error('当前没有进行中的身份验证');
+    if (!this.page || this.page.isClosed()) throw new Error('验证页面已关闭，请重新获取二维码');
+    this.logActivity();
+    return this.page;
+  }
+
+  async remoteScreen() {
+    const page = this._remotePage();
+    const buf = await page.screenshot({ type: 'jpeg', quality: 70 });
+    const vp = page.viewportSize() || { width: 1440, height: 900 };
+    return { image: 'data:image/jpeg;base64,' + buf.toString('base64'), width: vp.width, height: vp.height };
+  }
+
+  async remoteClick(x, y) {
+    const page = this._remotePage();
+    const vp = page.viewportSize() || { width: 1440, height: 900 };
+    const nx = Number(x);
+    const ny = Number(y);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx < 0 || ny < 0 || nx > vp.width || ny > vp.height) {
+      throw new Error('点击坐标超出页面范围');
+    }
+    await page.mouse.click(nx, ny);
+  }
+
+  async remoteType(text) {
+    const page = this._remotePage();
+    const t = String(text == null ? '' : text);
+    if (!t || t.length > 200) throw new Error('输入内容为空或过长');
+    await page.keyboard.insertText(t);
+  }
+
+  async remoteKey(key) {
+    const page = this._remotePage();
+    if (!REMOTE_KEYS.includes(key)) throw new Error('不支持的按键');
+    await page.keyboard.press(key);
+  }
+
+  async remoteScroll(dy) {
+    const page = this._remotePage();
+    const d = Math.max(-2000, Math.min(2000, Number(dy) || 0));
+    await page.mouse.wheel(0, d);
   }
 
   async _qrExpired(page) {
@@ -653,6 +769,7 @@ class DouyinBrowser {
   }
 
   async logout() {
+    this.cancelLoginPoll();
     const page = await this.ensurePage();
     try {
       await page.goto('https://www.douyin.com/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
@@ -663,11 +780,12 @@ class DouyinBrowser {
       this.qrAt = 0;
       this.loginSession = null;
       this.forceVisible = false;
+      this.remoteVerify = false;
       this._rememberLogin(false, '');
-      log.info('已清除登录态');
+      this.log.info('已清除登录态');
       return true;
     } catch (e) {
-      log.error('退出登录失败:', e.message);
+      this.log.error('退出登录失败:', e.message);
       return false;
     }
   }
@@ -712,7 +830,7 @@ class DouyinBrowser {
         await this._scrollList(page, 'top');
       }
 
-      log.info(`读取到 ${items.length} 个好友/会话`);
+      this.log.info(`读取到 ${items.length} 个好友/会话`);
       return items;
     } finally {
       this.busy = false;
@@ -944,7 +1062,7 @@ class DouyinBrowser {
       await sleep(200 + Math.random() * 300);
 
       // 清空可能存在的草稿
-      await page.keyboard.press('Meta+A').catch(() => {});
+      await page.keyboard.press('ControlOrMeta+A').catch(() => {});
       await page.keyboard.press('Backspace').catch(() => {});
       await sleep(150);
 
@@ -979,7 +1097,7 @@ class DouyinBrowser {
       if (!(await box.isVisible().catch(() => false))) continue;
       try {
         await box.click({ timeout: 5000 });
-        await page.keyboard.press('Meta+A').catch(() => {});
+        await page.keyboard.press('ControlOrMeta+A').catch(() => {});
         await page.keyboard.press('Backspace').catch(() => {});
         await page.keyboard.insertText(name);
         await sleep(1500 + Math.random() * 900);
@@ -1250,11 +1368,11 @@ class DouyinBrowser {
   async screenshot() {
     const page = await this.ensurePage();
     ensureDirs();
-    fs.mkdirSync(PATHS.shots, { recursive: true });
-    const file = path.join(PATHS.shots, `shot-${Date.now()}.png`);
+    fs.mkdirSync(this.paths.shots, { recursive: true });
+    const file = path.join(this.paths.shots, `shot-${Date.now()}.png`);
     await page.screenshot({ path: file, fullPage: false });
     return file;
   }
 }
 
-module.exports = { DouyinBrowser, AUTH_COOKIES, CHAT_URL, HOME_URL };
+module.exports = { DouyinBrowser, AUTH_COOKIES, CHAT_URL, HOME_URL, canShowWindow };

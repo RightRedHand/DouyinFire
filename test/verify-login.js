@@ -105,6 +105,60 @@ function startMock() {
     // 不 await poll：它的 deadline 是 10 分钟（为人工验证留的），
     // 这里直接结束进程即可，避免测试挂住。
     poll.catch(() => {});
+
+    console.log('\n[6] 无图形界面：网页内远程验证（不重开浏览器）');
+    process.env.DOUYINFIRE_REMOTE_VERIFY = '1';
+    browser.cancelLoginPoll(); // 结束上一节遗留的轮询
+    if (browser.openingVisible) await browser.openingVisible.catch(() => {});
+    await new Promise((r) => setTimeout(r, 2500));
+    await browser.close().catch(() => {});
+    browser.forceVisible = false;
+    browser.remoteVerify = false;
+    browser.loginSession = null;
+    const p3 = await browser.ensurePage();
+    await p3.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
+    browser.loginSession = { state: 'pending', startedAt: Date.now() };
+    const poll2 = browser._pollLogin(p3);
+    await p3.waitForTimeout(500);
+    await p3.goto(`${BASE}/verify`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    for (let i = 0; i < 15; i += 1) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (browser.loginSession && browser.loginSession.remote) break;
+    }
+    check('进入远程验证模式', !!(browser.loginSession && browser.loginSession.state === 'verify' && browser.loginSession.remote));
+    check('没有尝试弹窗', browser.forceVisible === false);
+    check('仍是原来的页面（验证会话未丢）', browser.page === p3 && !p3.isClosed());
+
+    const shot = await browser.remoteScreen();
+    check('远程画面为 JPEG', /^data:image\/jpeg;base64,/.test(shot.image) && shot.width > 0, `${shot.width}x${shot.height}`);
+
+    const box = await p3.locator('#optSms').boundingBox();
+    await browser.remoteClick(box.x + box.width / 2, box.y + box.height / 2);
+    await p3.waitForTimeout(300);
+    check('远程点击生效（出现验证码输入框）', await p3.locator('#smsCode').isVisible());
+
+    let rejected = false;
+    try { await browser.remoteKey('Control+A'); } catch { rejected = true; }
+    check('拒绝白名单外的按键', rejected);
+    let outOfRange = false;
+    try { await browser.remoteClick(99999, 5); } catch { outOfRange = true; }
+    check('拒绝超出页面的坐标', outOfRange);
+
+    await browser.remoteType('123456');
+    await browser.remoteKey('Enter');
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (browser.loginSession && browser.loginSession.state === 'success') break;
+    }
+    check('远程输入验证码后登录成功', !!(browser.loginSession && browser.loginSession.state === 'success'),
+      browser.loginSession && browser.loginSession.state);
+    check('远程验证标记已复位', browser.remoteVerify === false);
+    check('旧一轮轮询已自行退出（不再改写状态）', browser.pollGen >= 2);
+    let closedAfter = false;
+    try { await browser.remoteScreen(); } catch { closedAfter = true; }
+    check('验证结束后远程接口关闭', closedAfter);
+    await poll2.catch(() => {});
+    delete process.env.DOUYINFIRE_REMOTE_VERIFY;
   } catch (e) {
     check('测试异常', false, e.message);
   } finally {

@@ -20,6 +20,8 @@
     "test:integration": "node test/integration.js",
     "test:schedule": "node test/schedule.js",
     "test:verify": "node test/verify-login.js",
+    "test:unit": "node test/scheduler-unit.js",
+    "test:accounts": "node test/accounts.js",
     "test": "node test/run-all.js"
   },
   "keywords": [

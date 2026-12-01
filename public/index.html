@@ -24,6 +24,16 @@
 </header>
 
 <main>
+  <!-- 0. 账号 -->
+  <section class="acctBar" id="acctBar" aria-label="账号">
+    <div class="acctList" id="acctList" role="tablist"></div>
+    <div class="acctTools">
+      <button class="btn subtle" id="btnAddAccount">＋ 添加账号</button>
+      <button class="btn subtle" id="btnRenameAccount">重命名</button>
+      <button class="btn subtle danger" id="btnDeleteAccount">删除</button>
+    </div>
+  </section>
+
   <!-- 1. 登录 -->
   <section class="card" id="cardLogin">
     <div class="cardHead">
@@ -57,8 +67,28 @@
           <li>打开抖音 App，点左上角 <b>≡</b></li>
           <li>点「扫一扫」，对准左侧二维码</li>
           <li>手机确认后此处会自动变绿</li>
-          <li>若抖音要求<b>身份验证</b>（刷脸/短信），会自动弹出一个浏览器窗口，请在里面完成</li>
+          <li>若抖音要求<b>身份验证</b>（刷脸/短信）：有桌面时会弹出浏览器窗口；在服务器上运行时，下方会出现「远程验证」画面，直接在网页里完成</li>
         </ol>
+      </div>
+    </div>
+
+    <!-- 远程验证：服务器没有图形界面时，在这里完成抖音的身份验证 -->
+    <div class="remotePanel" id="remotePanel" hidden>
+      <div class="remoteHead">
+        <b>🛡️ 远程验证</b>
+        <span class="hint" id="remoteHint">下方是服务器上浏览器的实时画面，直接点击即可操作</span>
+      </div>
+      <div class="remoteScreen" id="remoteScreen">
+        <img id="remoteImg" alt="验证页面实时画面" draggable="false" />
+        <div class="remoteMask" id="remoteMask">正在加载画面…</div>
+      </div>
+      <div class="remoteTools">
+        <input class="input" id="remoteText" placeholder="先点画面里的输入框，在这里填验证码后点「输入」，再点画面里的提交按钮" autocomplete="off" />
+        <button class="btn primary" id="btnRemoteType">输入</button>
+        <button class="btn ghost" data-key="Backspace">退格</button>
+        <button class="btn ghost" data-key="Enter">回车</button>
+        <button class="btn subtle" data-scroll="-400">上滚</button>
+        <button class="btn subtle" data-scroll="400">下滚</button>
       </div>
     </div>
   </section>
@@ -130,6 +160,10 @@
       <h2><span class="idx">4</span>运行日志</h2>
       <div class="headTools">
         <span class="hint" id="lastResult">—</span>
+        <label class="switch small">
+          <input type="checkbox" id="logOnlyCurrent" />
+          <span>只看当前账号</span>
+        </label>
         <button class="btn subtle" id="btnClearLog">清屏（仅界面）</button>
       </div>
     </div>

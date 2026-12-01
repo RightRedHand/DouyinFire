@@ -36,6 +36,8 @@ async function waitPort(port, timeoutMs = 15000) {
 
 (async () => {
   const suites = [
+    { name: '调度器单元（scheduler-unit）', file: 'test/scheduler-unit.js' },
+    { name: '多账号（accounts）', file: 'test/accounts.js' },
     { name: 'DOM 自动化（e2e）', file: 'test/e2e.js' },
     { name: '服务端集成（integration）', file: 'test/integration.js' },
     { name: '定时触发（schedule）', file: 'test/schedule.js' },
@@ -60,7 +62,13 @@ async function waitPort(port, timeoutMs = 15000) {
   const results = [];
   for (const s of suites) {
     console.log(`\n${'='.repeat(56)}\n▶ ${s.name}\n${'='.repeat(56)}`);
-    const r = spawnSync(process.execPath, [path.join(ROOT, s.file)], {
+    // 没有图形界面的 Linux：有 xvfb-run 就套一层虚拟显示器，让「弹出可见窗口」相关用例也能跑
+    const headlessLinux = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+    const xvfb = headlessLinux && spawnSync('which', ['xvfb-run']).status === 0;
+    const [cmd, args] = xvfb
+      ? ['xvfb-run', ['-a', process.execPath, path.join(ROOT, s.file)]]
+      : [process.execPath, [path.join(ROOT, s.file)]];
+    const r = spawnSync(cmd, args, {
       cwd: ROOT, stdio: 'inherit', env: { ...process.env, MOCK_URL: `http://127.0.0.1:${MOCK_PORT}` },
     });
     results.push({ name: s.name, code: r.status });
