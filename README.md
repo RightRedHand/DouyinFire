@@ -2,7 +2,7 @@
 
 [![Node](https://img.shields.io/badge/node-%E2%89%A518-3c873a.svg)](https://nodejs.org/)
 [![Playwright](https://img.shields.io/badge/playwright-chromium-2EAD33.svg)](https://playwright.dev/)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555.svg)]()
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Docker-555.svg)]()
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#许可证)
 
 扫码登录抖音 → 勾选要续火花的好友 → 每天 0 点自动给每人发一条消息。全程后台运行，用浏览器打开 Web 管理界面操作。
@@ -91,6 +91,34 @@ npm run open          # 或手动访问 http://127.0.0.1:8787
 | `npm run status` | 查看运行状态（PID / 登录态 / 下次执行 / 今日是否已完成） |
 | `npm run logs` | 查看最近日志 |
 | `npm run open` | 打开管理界面 |
+
+### Docker 部署（软路由 / NAS，x86_64）
+
+镜像基于 Alpine 系统 Chromium 精简构建（`FROM scratch`，去掉 Mesa/LLVM 等无头用不到的 GPU 驱动链），**压缩后约 250MB**（直接用 Playwright 官方镜像约 2GB）。
+
+**1) 在任意电脑上构建离线包**（ARM 的 Mac / 服务器也行，不需要 QEMU）：
+
+```bash
+sh scripts/docker-export.sh          # → dist/douyinfire-amd64.tar.gz
+```
+
+**2) 拷到软路由并运行：**
+
+```bash
+docker load -i douyinfire-amd64.tar.gz
+docker run -d --name douyinfire --restart unless-stopped \
+  -p 8787:8787 -v /opt/douyinfire/data:/data --shm-size=256m \
+  douyinfire:latest
+```
+
+或者把 `docker-compose.yml` 一起拷过去，执行 `docker compose up -d`。浏览器打开 `http://<软路由IP>:8787`。
+
+- **数据**：都在挂载的 `/data` 卷里（登录 cookie、好友选择、日志），升级镜像不丢登录态。
+- **身份验证**：容器里没有桌面，扫码后若抖音要求刷脸 / 短信，直接在管理界面的「远程验证」面板里完成。
+- **内存**：浏览器运行时约 500–800MB，空闲 10 分钟后自动关闭，只剩 Node 进程（约 60MB）。软路由建议内存 ≥ 1GB。
+- **安全**：管理界面没有密码，**不要把 8787 端口映射到公网**，只在局域网内访问。
+- 环境变量：`DOUYINFIRE_PORT`（默认 8787）、`DOUYINFIRE_HOST`（默认 0.0.0.0）、`DOUYINFIRE_CHROMIUM_PATH`（默认系统 Chromium）。
+- ARM 设备（树莓派、ARM 软路由）：`PLATFORM=linux/arm64 sh scripts/docker-export.sh`。
 
 ### 开机自启（macOS，可选）
 
@@ -237,14 +265,17 @@ src/
 ├── scheduler.js  # 每日定时、补发、重试、批量发送
 ├── accounts.js   # 多账号：每账号一套浏览器/配置/状态/调度器，发送全局串行
 ├── server.js     # Express + REST API + SSE
-├── index.js      # 前台入口
+├── index.js      # 前台入口（Docker 镜像的入口）
 └── daemon.js     # 后台进程管理（start/stop/restart/status/logs/open）
 public/
 ├── index.html    # 管理界面
 ├── styles.css
 └── app.js
 scripts/
-└── install-service.js  # macOS LaunchAgent 开机自启
+├── install-service.js  # macOS LaunchAgent 开机自启
+└── docker-export.sh    # 构建并导出 Docker 离线包
+Dockerfile              # 精简镜像（Alpine Chromium，FROM scratch）
+docker-compose.yml      # 软路由部署
 test/
 ├── mock-chat.js        # 本地模拟抖音聊天页（仅供测试）
 ├── e2e.js              # DOM 自动化测试

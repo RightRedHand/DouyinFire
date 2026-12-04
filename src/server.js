@@ -318,8 +318,9 @@ function startServer({ port, host } = {}) {
   const ctx = createApp();
   // host / port 是全局设置，仍读 data/config.json
   const global = loadConfig();
-  const listenPort = port || global.port || 8787;
-  const listenHost = host || global.host || '127.0.0.1';
+  // 环境变量优先（Docker 里需要监听 0.0.0.0）
+  const listenPort = port || Number(process.env.DOUYINFIRE_PORT) || global.port || 8787;
+  const listenHost = host || process.env.DOUYINFIRE_HOST || global.host || '127.0.0.1';
 
   const server = ctx.app.listen(listenPort, listenHost, () => {
     log.ok(`管理界面已启动：http://${listenHost}:${listenPort}（${ctx.manager.list().length} 个账号）`);

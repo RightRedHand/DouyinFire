@@ -1,0 +1,17 @@
+.git
+.gitignore
+node_modules
+.pw-browsers
+.npm-cache
+data
+test
+scripts
+_probe
+.tmp-test-verify
+shots
+*.log
+*.md
+!package.json
+Dockerfile
+.dockerignore
+docker-compose.yml

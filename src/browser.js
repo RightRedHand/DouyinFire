@@ -144,7 +144,8 @@ class DouyinBrowser {
 
       const launchOptions = {
         // forceVisible：扫码后遇到身份验证时，必须显示窗口让人工刷脸/收短信
-        headless: this.forceVisible ? false : cfg.headless,
+        // 没有图形界面（如 Docker / 软路由）时开不了窗口，一律无头
+        headless: canShowWindow() ? (this.forceVisible ? false : cfg.headless) : true,
         viewport: { width: 1440, height: 900 },
         locale: 'zh-CN',
         timezoneId: 'Asia/Shanghai',
@@ -156,10 +157,14 @@ class DouyinBrowser {
           '--no-default-browser-check',
           '--disable-features=Translate,MediaRouter',
           '--lang=zh-CN,zh',
+          // 容器里 /dev/shm 默认只有 64MB，Chromium 容易崩
+          ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
         ],
         ignoreDefaultArgs: ['--enable-automation'],
       };
-      if (cfg.executablePath) launchOptions.executablePath = cfg.executablePath;
+      // 界面里填的路径优先；否则用环境变量（Docker 镜像里指向系统 Chromium）
+      const exe = cfg.executablePath || process.env.DOUYINFIRE_CHROMIUM_PATH || '';
+      if (exe) launchOptions.executablePath = exe;
 
       this.log.info('启动浏览器（持久化 profile）…');
       this.context = await chromium.launchPersistentContext(this.paths.profile, launchOptions);

@@ -16,3 +16,6 @@ shots/
 # 杂项
 *.log
 .DS_Store
+
+# Docker 离线包
+dist/

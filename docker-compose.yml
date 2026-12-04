@@ -1,0 +1,24 @@
+# 软路由 / NAS 部署：docker compose up -d
+# 管理界面：http://<软路由IP>:8787
+services:
+  douyinfire:
+    image: douyinfire:latest
+    container_name: douyinfire
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      # 登录态（cookie）、好友选择、日志都在这里；删掉等于退出登录
+      - ./data:/data
+    # Chromium 需要比 Docker 默认 64MB 更大的共享内存
+    shm_size: 256m
+    environment:
+      - TZ=Asia/Shanghai
+    # 浏览器运行时约 500–800MB，空闲 10 分钟后自动关闭只剩 Node（约 60MB）
+    # mem_limit: 1g
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
