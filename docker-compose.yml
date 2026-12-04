@@ -2,9 +2,8 @@
 # 管理界面：http://<软路由IP>:8787
 services:
   douyinfire:
-    image: douyinfire:latest
+    image: abcopy0822/douyinfire:latest
     container_name: douyinfire
-    platform: linux/amd64
     restart: unless-stopped
     ports:
       - "8787:8787"

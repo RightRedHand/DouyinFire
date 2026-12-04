@@ -96,22 +96,23 @@ npm run open          # 或手动访问 http://127.0.0.1:8787
 
 镜像基于 Alpine 系统 Chromium 精简构建（`FROM scratch`，去掉 Mesa/LLVM 等无头用不到的 GPU 驱动链），**压缩后约 250MB**（直接用 Playwright 官方镜像约 2GB）。
 
-**1) 在任意电脑上构建离线包**（ARM 的 Mac / 服务器也行，不需要 QEMU）：
+**直接拉取（推荐）**——镜像同时提供 `linux/amd64` 与 `linux/arm64`，会自动选对架构：
+
+```bash
+docker run -d --name douyinfire --restart unless-stopped \
+  -p 8787:8787 -v /opt/douyinfire/data:/data --shm-size=256m \
+  abcopy0822/douyinfire:latest
+```
+
+**软路由连不上 Docker Hub？** 在任意电脑上构建离线包（ARM 的 Mac / 服务器也行，不需要 QEMU），拷过去 `docker load`：
 
 ```bash
 sh scripts/docker-export.sh          # → dist/douyinfire-amd64.tar.gz
+# 软路由上：
+docker load -i douyinfire-amd64.tar.gz   # 之后把上面命令里的镜像名换成 douyinfire:latest
 ```
 
-**2) 拷到软路由并运行：**
-
-```bash
-docker load -i douyinfire-amd64.tar.gz
-docker run -d --name douyinfire --restart unless-stopped \
-  -p 8787:8787 -v /opt/douyinfire/data:/data --shm-size=256m \
-  douyinfire:latest
-```
-
-或者把 `docker-compose.yml` 一起拷过去，执行 `docker compose up -d`。浏览器打开 `http://<软路由IP>:8787`。
+也可以把 `docker-compose.yml` 拷过去，执行 `docker compose up -d`。浏览器打开 `http://<软路由IP>:8787`。
 
 - **数据**：都在挂载的 `/data` 卷里（登录 cookie、好友选择、日志），升级镜像不丢登录态。
 - **身份验证**：容器里没有桌面，扫码后若抖音要求刷脸 / 短信，直接在管理界面的「远程验证」面板里完成。
